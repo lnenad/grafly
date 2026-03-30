@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { Plus, ChevronLeft, ChevronRight, Trash2, FileText } from 'lucide-react'
+import { Plus, ChevronLeft, ChevronRight, Trash2, FileText, Download, Upload } from 'lucide-react'
 import useDiagramStore from '../store/diagramStore'
 import { getAllDiagrams, deleteDiagram, saveDiagram } from '../utils/storage'
 
@@ -28,6 +28,7 @@ export default function ProjectsPanel() {
   const newDiagram   = useDiagramStore((s) => s.newDiagram)
   const loadFromData = useDiagramStore((s) => s.loadFromData)
   const setName      = useDiagramStore((s) => s.setName)
+  const importRef    = useRef(null)
 
   const refresh = useCallback(() => {
     const all = getAllDiagrams()
@@ -72,6 +73,36 @@ export default function ProjectsPanel() {
     e.stopPropagation()
     setEditingId(diagram.id)
     setEditName(diagram.name)
+  }
+
+  const handleExport = () => {
+    const data = localStorage.getItem('grafly_diagrams') || '{}'
+    const blob = new Blob([data], { type: 'application/json' })
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    a.href     = url
+    a.download = 'grafly-diagrams.json'
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleImport = (e) => {
+    const file = e.target.files[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.target.result)
+        localStorage.setItem('grafly_diagrams', JSON.stringify(parsed))
+        const ids = Object.keys(parsed)
+        if (ids.length > 0) loadFromData({ ...parsed[ids[0]], id: ids[0] })
+        refresh()
+      } catch {
+        // invalid file — ignore
+      }
+    }
+    reader.readAsText(file)
+    e.target.value = ''
   }
 
   const commitRename = (id) => {
@@ -126,7 +157,7 @@ export default function ProjectsPanel() {
       </div>
 
       {/* Diagram list */}
-      <div className="flex-1 overflow-y-auto py-1">
+      <div className="flex-1 overflow-y-auto py-1 min-h-0">
         {diagrams.map((d) => {
           const isActive = d.id === currentId
           return (
@@ -179,6 +210,26 @@ export default function ProjectsPanel() {
             </div>
           )
         })}
+      </div>
+
+      {/* Footer: export / import */}
+      <div className="border-t border-gray-100 dark:border-gray-800 flex shrink-0">
+        <button
+          onClick={handleExport}
+          className="flex-1 flex items-center justify-center gap-1.5 py-2 text-[11px] text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+        >
+          <Download size={12} />
+          Export
+        </button>
+        <div className="w-px bg-gray-100 dark:bg-gray-800" />
+        <button
+          onClick={() => importRef.current?.click()}
+          className="flex-1 flex items-center justify-center gap-1.5 py-2 text-[11px] text-gray-400 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+        >
+          <Upload size={12} />
+          Import
+        </button>
+        <input ref={importRef} type="file" accept=".json" className="hidden" onChange={handleImport} />
       </div>
     </div>
   )
