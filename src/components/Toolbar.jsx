@@ -5,6 +5,7 @@ import {
   Undo2,
   Redo2,
   Download,
+  ImageDown,
   Upload,
   Trash2,
   Copy,
@@ -30,6 +31,7 @@ import {
 } from "lucide-react";
 import useDiagramStore from "../store/diagramStore";
 import { downloadDiagram, uploadDiagram } from "../utils/fileUtils";
+import { exportAsPng } from "../utils/imageExport";
 import { encodeDiagram } from "../utils/urlCodec";
 import { exportMermaid, importMermaid, exportDot, importDot } from "../utils/converters/index.js";
 import GraflyLogo from "./GraflyLogo";
@@ -197,6 +199,7 @@ export default function Toolbar() {
     loadFromData,
     theme,
     setTheme,
+    isDark,
   } = useDiagramStore();
 
   const fileInputRef = useRef(null);
@@ -329,6 +332,8 @@ export default function Toolbar() {
       { id: useDiagramStore.getState().id, name, nodes, edges, viewport },
       name,
     );
+
+  const handleExportPng = () => exportAsPng(nodes, name, isDark);
 
   const handleUpload = async (e) => {
     const file = e.target.files?.[0];
@@ -534,6 +539,9 @@ export default function Toolbar() {
       <Divider />
       <ToolbarButton tooltip="Download diagram" onClick={handleDownload}>
         <Download size={16} />
+      </ToolbarButton>
+      <ToolbarButton tooltip="Export as PNG" onClick={handleExportPng} disabled={nodes.length === 0}>
+        <ImageDown size={16} />
       </ToolbarButton>
       <ToolbarButton tooltip="Upload diagram">
         <label className="cursor-pointer">
