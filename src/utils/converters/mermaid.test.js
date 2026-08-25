@@ -345,3 +345,436 @@ describe('importMermaid', () => {
     expect(n.data.label).toBeDefined()
   })
 })
+
+// ─── Sequence diagram import ──────────────────────────────────────────────────
+
+describe('importMermaid (sequence diagrams)', () => {
+  const SAMPLE = `sequenceDiagram
+    autonumber
+    actor Provider
+    actor Owner as Medspa Owner
+    participant FE as Moxie Frontend
+    participant BE as Moxie Backend<br/>(scribe app)
+    participant TF as Twofold Partner API
+    actor Ops as Moxie Ops<br/>(main account only)
+
+    rect rgb(240, 248, 255)
+    Note over Provider,TF: 1 — Provider links their Twofold account (OAuth)
+    Provider->>FE: Click "Connect Twofold"
+    FE->>BE: twofoldOauthUrlV2 query
+    BE->>TF: Build signed consent URL (partner key, PKCE)
+    BE-->>FE: Consent URL
+    end`
+
+  it('detects sequenceDiagram and routes to the sequence parser', () => {
+    const { nodes, edges } = importMermaid(SAMPLE)
+    expect(nodes.length).toBeGreaterThan(0)
+    expect(edges.length).toBeGreaterThan(0)
+  })
+
+  it('creates one node per participant with aliased labels', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const labels = nodes.map((n) => n.data.label)
+    expect(labels).toContain('Provider')
+    expect(labels).toContain('Medspa Owner')
+    expect(labels).toContain('Moxie Frontend')
+  })
+
+  it('converts <br/> in participant aliases to newlines', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const be = nodes.find((n) => n.data.label.startsWith('Moxie Backend'))
+    expect(be.data.label).toContain('\n')
+  })
+
+  it('renders actors with a distinct shape from participants', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const provider = nodes.find((n) => n.data.label === 'Provider')
+    expect(provider.data.shapeType).toBe('roundedRect')
+    const fe = nodes.find((n) => n.data.label === 'Moxie Frontend')
+    expect(fe.data.shapeType).toBe('rect')
+  })
+
+  it('creates a straight edge per message (source lifeline -> target lifeline)', () => {
+    const { nodes, edges } = importMermaid(SAMPLE)
+    // SAMPLE has 4 messages
+    expect(edges.filter((e) => e.data.pathType === 'straight').length).toBe(4)
+    expect(edges.every((e) => e.type === 'custom')).toBe(true)
+    // every anchor referenced by an edge must exist
+    for (const e of edges) {
+      expect(nodes.some((n) => n.id === e.source)).toBe(true)
+      expect(nodes.some((n) => n.id === e.target)).toBe(true)
+    }
+  })
+
+  it('draws each message arrow horizontally at its row', () => {
+    const { nodes, edges } = importMermaid(SAMPLE)
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    for (const e of edges) {
+      const s = byId.get(e.source)
+      const t = byId.get(e.target)
+      expect(s.position.y).toBe(t.position.y)
+    }
+  })
+
+  it('marks dashed -->> messages as dashed edges', () => {
+    const { edges } = importMermaid(SAMPLE)
+    const dashed = edges.filter((e) => e.data.edgeStyle === 'dashed')
+    expect(dashed.length).toBeGreaterThan(0)
+  })
+
+  it('captures message text as edge-label pills', () => {
+    const { edges } = importMermaid(SAMPLE)
+    const labels = edges.map((e) => e.data.label)
+    expect(labels).toContain('Click "Connect Twofold"')
+    expect(labels).toContain('twofoldOauthUrlV2 query')
+    expect(labels).toContain('Consent URL')
+  })
+
+  it('renders a Note over that opens a rect as the rect title, not a box', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const title = nodes.find((n) => n.data.label === '1 — Provider links their Twofold account (OAuth)')
+    expect(title).toBeDefined()
+    expect(title.data.shapeType).toBe('textbox')
+    expect(title.zIndex).toBe(1)
+    // the same note must NOT also appear as a callout box
+    expect(nodes.some((n) => n.data.shapeType === 'callout' && n.data.label.includes('Provider links'))).toBe(false)
+  })
+
+  it('renders a Note over that does not open a rect as a callout box', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      A->>B: work
+      Note over A,B: mid-note`
+    const { nodes } = importMermaid(text)
+    const note = nodes.find((n) => n.data.shapeType === 'callout')
+    expect(note).toBeDefined()
+    expect(note.data.label).toBe('mid-note')
+  })
+
+  it('creates a background rect band behind the sequence with the rgb color', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const bg = nodes.find((n) => n.zIndex === -1)
+    expect(bg).toBeDefined()
+    expect(bg.data.shapeType).toBe('rect')
+    expect(bg.data.fillColor).toBe('rgba(240, 248, 255, 0.55)')
+    // it should span from the region's first row down past its last row
+    expect(bg.height).toBeGreaterThan(200)
+  })
+
+  it('tracks rect end and renders only one background band per rect region', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const bgs = nodes.filter((n) => n.zIndex === -1)
+    expect(bgs.length).toBe(1)
+  })
+
+  it('does not let back-to-back rect bands overlap each other', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      rect rgb(255, 240, 240)
+        A->>B: one
+      end
+      rect rgb(245, 245, 245)
+        A->>B: two
+      end`
+    const { nodes } = importMermaid(text)
+    const bgs = nodes.filter((n) => n.zIndex === -1).sort((a, b) => a.position.y - b.position.y)
+    expect(bgs.length).toBe(2)
+    // the second band starts at or below where the first band ends
+    expect(bgs[1].position.y).toBeGreaterThanOrEqual(bgs[0].position.y + bgs[0].height - 1)
+  })
+
+  it('renders each rect in the diagram as its own background band', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      rect rgb(255, 240, 240)
+        A->>B: one
+      end
+      rect rgb(245, 245, 245)
+        A->>B: two
+      end`
+    const { nodes } = importMermaid(text)
+    const bgs = nodes.filter((n) => n.zIndex === -1)
+    expect(bgs.length).toBe(2)
+    expect(bgs[0].data.fillColor).toContain('255, 240, 240')
+    expect(bgs[1].data.fillColor).toContain('245, 245, 245')
+  })
+
+  it('uses a light-on-dark text color when the rect color is dark', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      rect rgb(30, 30, 90)
+        Note over A,B: Dark block
+        A->>B: hi
+      end`
+    const { nodes } = importMermaid(text)
+    const title = nodes.find((n) => n.zIndex === 1)
+    expect(title).toBeDefined()
+    expect(title.data.textColor).toBe('#FFFFFF')
+  })
+
+  it('uses a dark-on-light text color when the rect color is light', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      rect rgb(255, 255, 255)
+        Note over A,B: Light block
+        A->>B: hi
+      end`
+    const { nodes } = importMermaid(text)
+    const title = nodes.find((n) => n.zIndex === 1)
+    expect(title.data.textColor).toBe('#111827')
+  })
+
+  it('places the rect title inside a title bar at the top of its band', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const title = nodes.find((n) => n.zIndex === 1)
+    const bg = nodes.find((n) => n.zIndex === -1)
+    expect(title).toBeDefined()
+    // title sits inside the band's reserved title bar (below the band top)
+    expect(title.position.y).toBeGreaterThan(bg.position.y)
+    expect(title.position.y + title.height).toBeLessThanOrEqual(bg.position.y + 52)
+    // horizontally centered on the band
+    const titleCenter = title.position.x + title.width / 2
+    const bgCenter = bg.position.x + bg.width / 2
+    expect(Math.abs(titleCenter - bgCenter)).toBeLessThan(2)
+    // sized for a single line (width fits the text without wrapping)
+    expect(title.width).toBeGreaterThanOrEqual(120)
+    expect(title.height).toBeLessThan(40)
+  })
+
+  // Caption rows (group labels, Note overs, rect titles) get extra room below
+  // them so the first action under each is clearly separated. A plain
+  // message→message stride is exactly rowGap (90); a caption→action stride is
+  // rowGap + CAPTION_EXTRA (120).
+  const msgRowY = (nodes, edges, label) => {
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const e = edges.find((ed) => ed.data.label === label)
+    return byId.get(e.source).position.y + 2 // anchor center sits on the row line
+  }
+
+  it('spaces a group label further from the next action than plain messages', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      A->>B: first
+      A->>B: second
+      loop each item
+        A->>B: inside
+      end`
+    const { nodes, edges } = importMermaid(text)
+    const plainStride = msgRowY(nodes, edges, 'second') - msgRowY(nodes, edges, 'first')
+    const group = nodes.find((n) => n.data.label === 'loop: each item')
+    const groupRowY = group.position.y + 12 // label sits at rowY - 12
+    const captionStride = msgRowY(nodes, edges, 'inside') - groupRowY
+    expect(plainStride).toBe(90)
+    expect(captionStride).toBe(plainStride + 30)
+  })
+
+  it('spaces a Note over further from the next action than plain messages', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      A->>B: first
+      A->>B: second
+      Note over A,B: a note
+      A->>B: after note`
+    const { nodes, edges } = importMermaid(text)
+    const plainStride = msgRowY(nodes, edges, 'second') - msgRowY(nodes, edges, 'first')
+    const note = nodes.find((n) => n.data.shapeType === 'callout')
+    const noteRowY = note.position.y + 26 // callout sits at rowY - 26
+    const captionStride = msgRowY(nodes, edges, 'after note') - noteRowY
+    expect(plainStride).toBe(90)
+    expect(captionStride).toBe(plainStride + 30)
+  })
+
+  it('spaces a rect title further from the first action under it than plain messages', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      A->>B: first
+      A->>B: second
+      rect rgb(240, 248, 255)
+      Note over A,B: the title
+      A->>B: inside
+      end`
+    const { nodes, edges } = importMermaid(text)
+    const plainStride = msgRowY(nodes, edges, 'second') - msgRowY(nodes, edges, 'first')
+    const title = nodes.find((n) => n.zIndex === 1)
+    const titleRowY = title.position.y + title.height / 2 // centered on its row
+    const captionStride = msgRowY(nodes, edges, 'inside') - titleRowY
+    expect(plainStride).toBe(90)
+    expect(captionStride).toBe(plainStride + 30)
+  })
+
+  it('positions participants in a top row and sequence below', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const participants = nodes.filter((n) => n.position.y === 0)
+    expect(participants.length).toBe(6)
+    const seqNodes = nodes.filter((n) => n.position.y > 0)
+    expect(seqNodes.length).toBeGreaterThan(0)
+  })
+
+  it('spaces participant columns widely so lifelines have room', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const cols = nodes
+      .filter((n) => n.position.y === 0)
+      .map((n) => n.position.x)
+      .sort((a, b) => a - b)
+    expect(cols[1] - cols[0]).toBe(400)
+  })
+
+  it('creates a tall lifeline node under every participant', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const lifelines = nodes.filter((n) => n.data.shapeType === 'rect' && n.width === 3)
+    expect(lifelines.length).toBe(6)
+    // each lifeline starts right below its participant and reaches past the last row
+    expect(lifelines.every((ln) => ln.position.y === 80)).toBe(true)
+    expect(lifelines[0].height).toBeGreaterThan(200)
+  })
+
+  it('places a matching participant at the foot of every lifeline', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const tops = nodes.filter((n) => n.position.y === 0)
+    const lifelines = nodes.filter((n) => n.data.shapeType === 'rect' && n.width === 3)
+    const lifelineFoot = lifelines[0].position.y + lifelines[0].height
+    const bottoms = nodes.filter((n) => n.position.y === lifelineFoot)
+    // one bottom participant per top participant
+    expect(bottoms.length).toBe(tops.length)
+    // same labels, top and bottom
+    const topLabels = tops.map((n) => n.data.label).sort()
+    const bottomLabels = bottoms.map((n) => n.data.label).sort()
+    expect(bottomLabels).toEqual(topLabels)
+  })
+
+  it('keeps bottom participants aligned with their lifeline columns', () => {
+    const { nodes } = importMermaid(SAMPLE)
+    const lifelines = nodes.filter((n) => n.data.shapeType === 'rect' && n.width === 3)
+    const lifelineFoot = lifelines[0].position.y + lifelines[0].height
+    const tops = nodes.filter((n) => n.position.y === 0)
+    const bottoms = nodes.filter((n) => n.position.y === lifelineFoot)
+    // each bottom participant sits directly under its top participant
+    for (const top of tops) {
+      const bottom = bottoms.find((b) => b.position.x === top.position.x)
+      expect(bottom).toBeDefined()
+      expect(bottom.data.shapeType).toBe(top.data.shapeType)
+      expect(bottom.width).toBe(top.width)
+    }
+  })
+
+  it('supports loop/alt/end blocks', () => {
+    const text = `sequenceDiagram
+      participant A
+      participant B
+      loop each item
+        A->>B: process
+        alt ok
+          B-->>A: done
+        else fail
+          B-->>A: error
+        end
+      end`
+    const { nodes } = importMermaid(text)
+    expect(nodes.some((n) => n.data.label === 'loop: each item')).toBe(true)
+    expect(nodes.some((n) => n.data.label === 'alt: ok')).toBe(true)
+    expect(nodes.some((n) => n.data.label === 'else: fail')).toBe(true)
+  })
+
+  it('handles self-messages without crashing', () => {
+    const text = `sequenceDiagram
+      participant A
+      A->>A: self note`
+    const { nodes, edges } = importMermaid(text)
+    // one self-message -> 3-leg rectangular loop; the label rides the return leg
+    expect(edges.length).toBe(3)
+    expect(edges[2].data.label).toBe('self note')
+    expect(nodes.filter((n) => n.position.y === 0).length).toBe(1)
+  })
+
+  it('draws self-messages as a rectangular loop returning to the lifeline', () => {
+    const text = `sequenceDiagram
+      participant A
+      A->>A: do work`
+    const { nodes, edges } = importMermaid(text)
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const [topLeg, sideLeg, returnLeg] = edges
+    const A = byId.get(topLeg.source)
+    const B = byId.get(topLeg.target)
+    const C = byId.get(sideLeg.target)
+    const D = byId.get(returnLeg.target)
+    // top leg goes right from the lifeline
+    expect(A.position.y).toBe(B.position.y)
+    expect(B.position.x).toBeGreaterThan(A.position.x)
+    // side leg drops straight down
+    expect(B.position.x).toBe(C.position.x)
+    expect(C.position.y).toBeGreaterThan(B.position.y)
+    // return leg goes back left to the same lifeline, lower down
+    expect(C.position.y).toBe(D.position.y)
+    expect(D.position.x).toBe(A.position.x)
+    // only the return leg has an arrowhead; it carries the label
+    expect(topLeg.data.arrowEnd).toBe(false)
+    expect(sideLeg.data.arrowEnd).toBe(false)
+    expect(returnLeg.data.arrowEnd).toBeUndefined()
+    expect(returnLeg.data.arrowType).toBe('filled')
+    // the loop fits within a single row gap so it never collides with the
+    // next message row
+    expect(C.position.y - B.position.y).toBeLessThan(90)
+  })
+
+  it('applies the message style to every leg of a dashed self-loop', () => {
+    const text = `sequenceDiagram
+      participant A
+      A-->>A: async self`
+    const { edges } = importMermaid(text)
+    expect(edges).toHaveLength(3)
+    expect(edges.every((e) => e.data.edgeStyle === 'dashed')).toBe(true)
+    expect(edges[2].data.label).toBe('async self')
+  })
+
+  it('sizes a self-message loop to its label but keeps it in bounds', () => {
+    const text = `sequenceDiagram
+      participant A
+      A->>A: Upsert TwofoldSeatAllocation(Moxie own per-medspa billing/audit record)`
+    const { nodes, edges } = importMermaid(text)
+    expect(edges.length).toBe(3)
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const sx = byId.get(edges[0].source).position.x + 2
+    const tx = byId.get(edges[0].target).position.x + 2
+    const loop = tx - sx
+    // wide enough to avoid a narrow stack, but capped so it stays on-screen
+    expect(loop).toBeGreaterThan(140)
+    expect(loop).toBeLessThanOrEqual(280)
+  })
+
+  it('keeps a short self-message loop compact', () => {
+    const text = `sequenceDiagram
+      participant A
+      A->>A: hi`
+    const { nodes, edges } = importMermaid(text)
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const sx = byId.get(edges[0].source).position.x + 2
+    const tx = byId.get(edges[0].target).position.x + 2
+    expect(tx - sx).toBe(140)
+  })
+
+  it('supports Note over a single participant', () => {
+    const text = `sequenceDiagram
+      participant A
+      Note over A: just a note`
+    const { nodes } = importMermaid(text)
+    expect(nodes.some((n) => n.data.shapeType === 'callout')).toBe(true)
+  })
+
+  it('creates implicit participants referenced only in messages', () => {
+    const text = 'sequenceDiagram\n    A->>B: hello'
+    const { nodes } = importMermaid(text)
+    expect(nodes.filter((n) => n.position.y === 0).length).toBe(2)
+  })
+
+  it('throws when no participants are found', () => {
+    expect(() => importMermaid('sequenceDiagram\n    just some text')).toThrow()
+  })
+})

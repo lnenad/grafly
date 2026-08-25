@@ -176,6 +176,7 @@ function compressEdge(edge, palette, nodeMap, edgeMap) {
   if (p  !== ED.p)  c.p  = p
   if (ar !== ED.ar) c.ar = ar
   if (as !== ED.as) c.as = as
+  if (d.arrowEnd === false) c.ae = 0
   if (d.waypoint)   c.wp = [d.waypoint.x, d.waypoint.y]
 
   return c
@@ -199,6 +200,10 @@ function decompressEdge(c, palette) {
       waypoint:   c.wp ? { x: c.wp[0], y: c.wp[1] } : null,
     },
   }
+
+  // No-arrowhead edge leg (e.g. the out/down legs of a sequence self-loop).
+  // Absent by default — only serialized when explicitly false.
+  if (c.ae === 0) edge.data.arrowEnd = false
 
   if (c.sh != null) edge.sourceHandle = eDec(HANDLE, c.sh)
   if (c.th != null) edge.targetHandle = eDec(HANDLE, c.th)

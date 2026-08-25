@@ -192,6 +192,23 @@ describe('encodeDiagram / decodeDiagram', () => {
     expect(decoded.edges[0].data.arrowType).toBe(arrowType)
   })
 
+  it('round-trips arrowEnd: false and omits the key for default edges', () => {
+    const n0 = makeNode('n0')
+    const n1 = makeNode('n1')
+    const diagram = makeDiagram([n0, n1], [
+      makeEdge('e0', 'n0', 'n1', { arrowEnd: false }),
+      makeEdge('e1', 'n0', 'n1'),
+    ])
+    const encoded = encodeDiagram(diagram)
+    const decoded = decodeDiagram(encoded)
+    expect(decoded.edges[0].data.arrowEnd).toBe(false)
+    expect(decoded.edges[1].data.arrowEnd).toBeUndefined()
+    // the flag is serialized only when explicitly false
+    const inner = JSON.parse(LZString.decompressFromEncodedURIComponent(encoded))
+    expect(inner.e[0]).toHaveProperty('ae', 0)
+    expect(inner.e[1]).not.toHaveProperty('ae')
+  })
+
   it.each([
     ['left'],
     ['center'],

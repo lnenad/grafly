@@ -71,6 +71,13 @@ const CustomEdge = memo(function CustomEdge({
 
   const markerId = `arrow-${id}`
 
+  // Cap the label pill's width to the distance between the two endpoints so a
+  // long action text wraps instead of spilling past / covering the arrows.
+  const labelMaxWidth = Math.max(60, Math.abs(targetX - sourceX) - 20)
+  // Straight sequence arrows get a slightly smaller label so long action text
+  // fits on fewer lines within the column gap.
+  const labelFontSize = pathType === 'straight' ? 11 : 12
+
   // Drag the edge line directly — mousedown on hit-area starts drag immediately.
   // Uses document-level listeners with capture:true so React Flow's handlers
   // can't intercept or block the mousemove events.
@@ -130,7 +137,7 @@ const CustomEdge = memo(function CustomEdge({
           strokeDasharray: dashArray,
           strokeLinecap:   'round',
         }}
-        markerEnd={`url(#${markerId})`}
+        markerEnd={data.arrowEnd === false ? undefined : `url(#${markerId})`}
         markerStart={data.arrowStart ? `url(#${markerId}-start)` : undefined}
       />
 
@@ -159,7 +166,7 @@ const CustomEdge = memo(function CustomEdge({
           <div
             style={{
               position:  'absolute',
-              transform: `translate(-50%,-50%) translate(${labelX}px,${labelY}px)`,
+              transform: `translate(-50%,-50%) translate(${labelX}px,${labelY + (data.labelOffsetY || 0)}px)`,
               pointerEvents: 'all',
               zIndex: 10,
             }}
@@ -180,8 +187,9 @@ const CustomEdge = memo(function CustomEdge({
             ) : (
               <div style={{
                 background: 'white', border: `1px solid ${selected ? COLOR_PRIMARY : COLOR_BORDER_DEFAULT}`,
-                borderRadius: 4, padding: '2px 8px', fontSize: 12, color: '#374151',
+                borderRadius: 4, padding: '2px 8px', fontSize: labelFontSize, color: '#374151',
                 cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,0.08)', userSelect: 'none',
+                maxWidth: labelMaxWidth, whiteSpace: 'normal', wordBreak: 'break-word', textAlign: 'center',
               }}>
                 {data.label}
               </div>

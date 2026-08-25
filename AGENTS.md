@@ -43,7 +43,7 @@ src/
     fileUtils.js             # downloadDiagram (JSON), uploadDiagram (JSON parse), exportPng
     styleConstants.js        # All shared styling tokens — always import from here
     urlCodec.js              # encodeDiagram / decodeDiagram — URL-safe diagram compression
-    urlCodec.test.js         # Vitest tests for the codec (35 tests)
+    urlCodec.test.js         # Vitest tests for the codec (36 tests)
 ```
 
 ---
@@ -222,6 +222,10 @@ For **smoothstep** edges: the waypoint is clamped to the axis-aligned bounding b
 **Problem:** Cloud shape icon functions embed the color string directly into SVG markup via template literals (e.g. `` `fill="${color}"` ``). `accentColor` flows from the URL codec's color palette into `dangerouslySetInnerHTML`, so a crafted URL with `accentColor = '"><script>...'` could inject arbitrary HTML.
 **Fix:** `decodeDiagram` in `urlCodec.js` applies `sanitizeColor()` to every entry in the palette before any field is set. Only CSS hex colors matching `/^#[0-9A-Fa-f]{3,8}$/` are accepted — everything else is replaced with `#000000`. Since all colors are stored by palette index, a single check at decode time covers all color fields (`fillColor`, `strokeColor`, `textColor`, `accentColor`, `edgeColor`).
 
+### Mermaid sequence import: self-messages rendered as floating stubs
+**Problem:** A self-message (`A->>A`) was drawn as a single straight stub starting on the lifeline and ending 140–280px to the right — the arrowhead floated in mid-air instead of looping back to the lifeline.
+**Fix:** Self-messages are now the classic rectangular sequence loop: three straight legs (out, down, back) on four tiny anchor points. The out/down legs use `arrowEnd: false` — a new edge field honored by `CustomEdge.jsx` (omits `markerEnd`) and round-tripped by the URL codec as `ae: 0` (omitted when true, the default). The label pill rides on the return leg, centered inside the loop. Row layout is no longer a uniform stride: each self-message row gets `SELF_LOOP_EXTRA` (22px) of room below it so the loop's return leg clears the next row and the following rect band's title bar; a rect band whose last row is a self-message grows its bottom padding to contain the loop.
+
 ---
 
 ## Deployment
@@ -304,7 +308,7 @@ Node fields omitted when at their default value:
 | `opacity` | `1` |
 | `label` | `""` |
 
-Edge fields omitted when at their default value: `edgeStyle` (solid), `edgeWidth` (2), `animated` (false), `pathType` (smoothstep), `arrowType` (filled), `arrowStart` (false), `waypoint` (null), `label` ("").
+Edge fields omitted when at their default value: `edgeStyle` (solid), `edgeWidth` (2), `animated` (false), `pathType` (smoothstep), `arrowType` (filled), `arrowStart` (false), `arrowEnd` (true), `waypoint` (null), `label` ("").
 
 ---
 
@@ -317,7 +321,7 @@ npm test          # run once
 npm run test:watch  # watch mode
 ```
 
-### `src/utils/urlCodec.test.js` (35 tests)
+### `src/utils/urlCodec.test.js` (36 tests)
 
 | Group | What is covered |
 |-------|----------------|
@@ -327,7 +331,7 @@ npm run test:watch  # watch mode
 | Color palette | Verifies repeated colors appear once in `cp` array, all nodes reference by index |
 | Cloud shapes | `isCloudShape`, `accentColor`, non-default `strokeWidth`/`fontSize` |
 | Waypoint | `{x, y}` round-trip and `null` |
-| Numeric non-defaults | `zIndex`, `opacity`, `fontSize`, `strokeWidth` |
+| Numeric non-defaults | `zIndex`, `opacity`, `fontSize`, `strokeWidth`, `arrowEnd` |
 | Edge references | Source/target IDs remain consistent after ID shortening |
 | Error handling | Corrupted input throws, wrong codec version throws with message |
 | **100-node benchmark** | 100 nodes + 100 edges encodes to < 8,192 bytes; full round-trip verified |
