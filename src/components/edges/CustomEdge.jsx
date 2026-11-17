@@ -16,6 +16,18 @@ import {
   EDGE_DASH_DASHED,
 } from '../../utils/styleConstants'
 
+// Max perpendicular offset (px) between opposite-facing handles that is still
+// treated as a straight connection rather than a smoothstep jog.
+const STRAIGHT_SNAP_TOLERANCE = 6
+
+function isNearlyStraight(sx, sy, sp, tx, ty, tp) {
+  if (sp === 'right' && tp === 'left')  return tx > sx && Math.abs(sy - ty) <= STRAIGHT_SNAP_TOLERANCE
+  if (sp === 'left'  && tp === 'right') return tx < sx && Math.abs(sy - ty) <= STRAIGHT_SNAP_TOLERANCE
+  if (sp === 'bottom' && tp === 'top')  return ty > sy && Math.abs(sx - tx) <= STRAIGHT_SNAP_TOLERANCE
+  if (sp === 'top' && tp === 'bottom')  return ty < sy && Math.abs(sx - tx) <= STRAIGHT_SNAP_TOLERANCE
+  return false
+}
+
 const CustomEdge = memo(function CustomEdge({
   id,
   sourceX, sourceY, sourcePosition,
@@ -61,6 +73,11 @@ const CustomEdge = memo(function CustomEdge({
     } else {
       ;[pathStr, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition })
     }
+  } else if (isNearlyStraight(sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition)) {
+    // Handles are almost aligned (e.g. nodes of slightly different heights):
+    // smoothstep would draw a tiny 1–5px jog in the middle. Draw a straight
+    // line instead — the sub-pixel slope over the edge length is invisible.
+    ;[pathStr, labelX, labelY] = getStraightPath({ sourceX, sourceY, targetX, targetY })
   } else {
     ;[pathStr, labelX, labelY] = getSmoothStepPath({
       sourceX, sourceY, sourcePosition,
