@@ -98,9 +98,36 @@ export function exportDot({ nodes = [], edges = [] }) {
     '    edge [fontsize=11]',
     '',
   ]
-  for (const n of nodes) lines.push(nodeAttrsStr(n))
+  // Group frames become `subgraph cluster_<id> { … }` blocks (Graphviz draws
+  // only subgraphs whose name starts with "cluster" as boxes).
+  const groupIds = new Set(nodes.filter(n => n.data?.isGroup).map(n => n.id))
+  const clusterName = (id) => `cluster_${id}`
+  const parentOf = (n) => (groupIds.has(n.data?.groupId) && n.data.groupId !== n.id ? n.data.groupId : null)
+  const visited = new Set()
+  const emit = (parentId, indent) => {
+    for (const n of nodes) {
+      if (visited.has(n.id) || parentOf(n) !== parentId) continue
+      visited.add(n.id)
+      if (groupIds.has(n.id)) {
+        lines.push(`${indent}subgraph ${dotQuote(clusterName(n.id))} {`)
+        lines.push(`${indent}    label="${escapeDotLabel(n.data.label)}"`)
+        emit(n.id, indent + '    ')
+        lines.push(`${indent}}`)
+      } else {
+        lines.push(indent + nodeAttrsStr(n).trimStart())
+      }
+    }
+  }
+  emit(null, '    ')
+  for (const n of nodes) if (!visited.has(n.id) && !groupIds.has(n.id)) lines.push(nodeAttrsStr(n))
   if (nodes.length && edges.length) lines.push('')
-  for (const e of edges) lines.push(edgeAttrsStr(e))
+  for (const e of edges) {
+    lines.push(edgeAttrsStr({
+      ...e,
+      source: groupIds.has(e.source) ? clusterName(e.source) : e.source,
+      target: groupIds.has(e.target) ? clusterName(e.target) : e.target,
+    }))
+  }
   lines.push('}')
   return lines.join('\n')
 }
@@ -260,9 +287,59 @@ export function importDot(text) {
 
   const nodeMap = new Map()   // parsedId → node
   const edgeDefs = []
+  // Subgraphs. Only `cluster*` subgraphs are drawn by Graphviz, so only those
+  // become group frames; other subgraphs (e.g. rank=same) just nest braces.
+  const clusters = new Map()  // name → { title, parent }
+  const membership = new Map() // node parsedId → cluster name
+  const stack = []             // open subgraphs: cluster name, or null for non-clusters
+  let pendingSubgraph       // subgraph header whose `{` is on the next line
+  const currentCluster = () => {
+    for (let i = stack.length - 1; i >= 0; i--) if (stack[i]) return stack[i]
+    return null
+  }
+  const claim = (pid) => {
+    const c = currentCluster()
+    if (c && !membership.has(pid) && !clusters.has(pid)) membership.set(pid, c)
+  }
+  const openSubgraph = (name) => {
+    if (name && /^cluster/i.test(name)) {
+      if (!clusters.has(name)) {
+        clusters.set(name, { title: name.replace(/^cluster_?/i, ''), parent: currentCluster() })
+      }
+      stack.push(name)
+    } else {
+      stack.push(null)
+    }
+  }
 
   for (const line of lines) {
-    if (!line || SKIP_RE.test(line) || line === '{' || line === '}') continue
+    if (!line) continue
+
+    const sg = line.match(/^subgraph(?:\s+("(?:[^"\\]|\\.)*"|[\w.-]+))?\s*(\{)?$/i)
+    if (sg) {
+      const name = sg[1] ? stripQuotes(sg[1]) : null
+      if (sg[2]) openSubgraph(name)
+      else pendingSubgraph = { name }
+      continue
+    }
+    if (line === '{') {
+      openSubgraph(pendingSubgraph?.name ?? null)
+      pendingSubgraph = undefined
+      continue
+    }
+    if (line === '}') {
+      stack.pop()
+      continue
+    }
+    // A cluster's title: `label="…"` or `graph [label="…"]` inside it
+    const c = currentCluster()
+    const labelMatch = line.match(/^(?:graph\s*\[\s*)?label\s*=\s*("(?:[^"\\]|\\.)*"|[^\s,\]]+)/i)
+    if (c && labelMatch && stack[stack.length - 1] === c) {
+      clusters.get(c).title = unescapeDotLabel(stripQuotes(labelMatch[1]))
+      continue
+    }
+
+    if (SKIP_RE.test(line)) continue
 
     if (lineHasArrow(line)) {
       // Edge: ID1 -> ID2 [attrs] or ID1 -- ID2 [attrs]
@@ -274,7 +351,11 @@ export function importDot(text) {
       if (arrowMatch) {
         const src = stripQuotes(arrowMatch[1].trim())
         const tgt = stripQuotes(arrowMatch[2].trim())
-        if (src && tgt) edgeDefs.push({ src, tgt, attrs })
+        if (src && tgt) {
+          edgeDefs.push({ src, tgt, attrs })
+          claim(src)
+          claim(tgt)
+        }
       }
       continue
     }
@@ -287,6 +368,7 @@ export function importDot(text) {
       if (id && !id.includes('{') && !id.includes('}')) {
         const attrs = parseAttrList(attrStr)
         nodeMap.set(id, buildNode(id, attrs))
+        claim(id)
       }
       continue
     }
@@ -295,6 +377,7 @@ export function importDot(text) {
     const id = stripQuotes(line)
     if (id && /^[\w"]/.test(line) && !id.includes('{') && !id.includes('}')) {
       if (!nodeMap.has(id)) nodeMap.set(id, buildNode(id, {}))
+      claim(id)
     }
   }
 
@@ -302,19 +385,44 @@ export function importDot(text) {
     throw new Error('No nodes or edges found. Is this valid DOT syntax?')
   }
 
-  // Create implicit nodes
+  // Create implicit nodes (an edge naming a cluster connects to its frame)
   for (const e of edgeDefs) {
     for (const pid of [e.src, e.tgt]) {
-      if (!nodeMap.has(pid)) {
+      if (!nodeMap.has(pid) && !clusters.has(pid)) {
         nodeMap.set(pid, buildNode(pid, {}))
       }
     }
   }
 
+  // Cluster frames, listed first so they render beneath their members.
+  const frameMap = new Map()
+  const depthOf = (name) => {
+    let d = 0
+    for (let p = clusters.get(name)?.parent; p && d < 100; p = clusters.get(p)?.parent) d++
+    return d
+  }
+  for (const [name, cl] of clusters) {
+    const frame = buildNode(name, { label: cl.title })
+    const def = BASIC_SHAPES.find(s => s.id === 'group')
+    frame.data = { ...def.defaultData, label: cl.title }
+    frame.width = def.defaultWidth
+    frame.height = def.defaultHeight
+    frame.zIndex = depthOf(name) - 10
+    frameMap.set(name, frame)
+  }
+  for (const [name, cl] of clusters) {
+    if (cl.parent) frameMap.get(name).data.groupId = frameMap.get(cl.parent).id
+  }
+  for (const [pid, name] of membership) {
+    const node = nodeMap.get(pid)
+    if (node) node.data.groupId = frameMap.get(name).id
+  }
+
   const idMap = new Map()
+  for (const [pid, node] of frameMap) idMap.set(pid, node.id)
   for (const [pid, node] of nodeMap) idMap.set(pid, node.id)
 
-  const nodes = [...nodeMap.values()].map(n => {
+  const nodes = [...frameMap.values(), ...nodeMap.values()].map(n => {
     const { _parsedId, ...rest } = n
     return rest
   })

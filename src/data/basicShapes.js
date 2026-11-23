@@ -1,9 +1,10 @@
 import {
   DEFAULT_FONT_WEIGHT,
+  DEFAULT_FONT_WEIGHT_BOLD,
   DEFAULT_STROKE_STYLE,
   DEFAULT_OPACITY,
   COLOR_TEXT_DEFAULT,
-} from '../utils/styleConstants'
+} from '../utils/styleConstants.js'
 
 export const BASIC_SHAPES = [
   {
@@ -201,6 +202,28 @@ export const BASIC_SHAPES = [
       textColor: COLOR_TEXT_DEFAULT,
       fontSize: 16,
       fontWeight: DEFAULT_FONT_WEIGHT,
+      opacity: DEFAULT_OPACITY,
+    },
+  },
+  {
+    // A labeled frame that holds other shapes (see src/utils/groups.js).
+    // Shapes dropped onto it join the group; dragging it moves its contents.
+    id: 'group',
+    name: 'Group',
+    defaultWidth: 320,
+    defaultHeight: 220,
+    defaultData: {
+      shapeType: 'group',
+      label: 'Group',
+      isGroup: true,
+      fillColor: 'transparent', // outline + title only; set a fill from the Color panel
+      strokeColor: '#94A3B8',
+      strokeWidth: 2,
+      strokeStyle: 'dashed',
+      textColor: '#475569',
+      fontSize: 13,
+      fontWeight: DEFAULT_FONT_WEIGHT_BOLD,
+      textAlign: 'left',
       opacity: DEFAULT_OPACITY,
     },
   },

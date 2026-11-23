@@ -22,6 +22,9 @@ import {
   Layers,
   ChevronLeft,
   ChevronRight,
+  Group,
+  Ungroup,
+  LogOut,
 } from 'lucide-react'
 import useDiagramStore from '../store/diagramStore'
 import { DEFAULT_FONT_WEIGHT, DEFAULT_FONT_WEIGHT_BOLD } from '../utils/styleConstants'
@@ -223,6 +226,40 @@ function LayerSection() {
   )
 }
 
+// ─── Group controls (shared) ──────────────────────────────────────────────────
+
+function GroupSection({ selectedNodes, allNodes }) {
+  const groupSelected   = useDiagramStore((s) => s.groupSelected)
+  const ungroupSelected = useDiagramStore((s) => s.ungroupSelected)
+  const removeSelectedFromGroup = useDiagramStore((s) => s.removeSelectedFromGroup)
+  const sel      = allNodes.filter((n) => selectedNodes.some((s) => s.id === n.id))
+  const hasGroup = sel.some((n) => n.data?.isGroup)
+  const hasMember = sel.some((n) => n.data?.groupId)
+  // For a single shape, show which group it belongs to.
+  const parent   = sel.length === 1 && sel[0].data?.groupId
+    ? allNodes.find((n) => n.id === sel[0].data.groupId)
+    : null
+
+  return (
+    <Section title="Group">
+      <div className="flex gap-1">
+        <ToggleButton onClick={groupSelected} title="Group (Ctrl+G)"><Group size={13} /></ToggleButton>
+        {hasGroup && (
+          <ToggleButton onClick={ungroupSelected} title="Ungroup (Ctrl+Shift+G)"><Ungroup size={13} /></ToggleButton>
+        )}
+        {hasMember && (
+          <ToggleButton onClick={removeSelectedFromGroup} title="Remove from group"><LogOut size={13} /></ToggleButton>
+        )}
+      </div>
+      {parent && (
+        <p className="mt-1.5 text-[10px] text-gray-400 truncate">
+          In group: <span className="font-semibold text-gray-500 dark:text-gray-400">{parent.data?.label || 'Untitled'}</span>
+        </p>
+      )}
+    </Section>
+  )
+}
+
 // ─── Shared node data sections (Color, Border, Opacity, Text) ────────────────
 
 function NodeDataSections({ data, update, isCloud }) {
@@ -387,10 +424,12 @@ function NodeProperties({ node }) {
   const data    = node.data
   const isCloud = data.shapeType?.startsWith('aws-') || data.shapeType?.startsWith('gcp-')
   const update  = useCallback((patch) => updateNodeData(node.id, patch), [node.id, updateNodeData])
+  const allNodes = useDiagramStore((s) => s.nodes)
 
   return (
     <>
       <LayerSection />
+      <GroupSection selectedNodes={[node]} allNodes={allNodes} />
       <NodeDataSections data={data} update={update} isCloud={isCloud} />
       <Section title="Layout">
         <div className="grid grid-cols-2 gap-1.5 text-xs">
@@ -436,6 +475,7 @@ function MultiNodeProperties({ selectedNodes, allNodes }) {
   return (
     <>
       <LayerSection />
+      <GroupSection selectedNodes={selectedNodes} allNodes={allNodes} />
 
       <Section title="Align">
         <div className="space-y-1.5">

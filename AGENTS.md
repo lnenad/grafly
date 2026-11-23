@@ -43,7 +43,10 @@ src/
     fileUtils.js             # downloadDiagram (JSON), uploadDiagram (JSON parse), exportPng
     styleConstants.js        # All shared styling tokens — always import from here
     urlCodec.js              # encodeDiagram / decodeDiagram — URL-safe diagram compression
-    urlCodec.test.js         # Vitest tests for the codec (36 tests)
+    urlCodec.test.js         # Vitest tests for the codec
+    groups.js                # Pure grouping helpers (frames, membership, drag, z-order)
+    groups.test.js           # Vitest tests for grouping
+    converters/              # Mermaid / DOT import + export, auto-layout
 ```
 
 ---
@@ -86,6 +89,19 @@ Inside store actions that destructure `const { nodes } = get()` and also write `
 
 ### `selectNode` / `selectEdge`
 These synchronously update both the `nodes`/`edges` arrays (setting the `selected` flag) and `selectedNodes`/`selectedEdges` in the same `set()` call. Use these from the context menu to guarantee the selection is up to date before the menu renders.
+
+### Groups
+Grouping uses a flat model, not React Flow's `parentId`: positions stay absolute everywhere.
+- A container is any node with `data.isGroup: true` (normally `shapeType: 'group'`, a labeled frame). Members point at it with `data.groupId`. Frames can nest.
+- All the logic lives in `src/utils/groups.js` as pure functions; store actions (`groupSelected`, `ungroupSelected`, `onNodesChange`, `addNode`, `deleteSelected`, `duplicateSelected`, copy/paste) call into it.
+- **Group** (Ctrl+G) reuses a selected shape as the container if it encloses all the others (the draw.io gesture); otherwise it creates a frame. **Ungroup** (Ctrl+Shift+G) removes a `group` frame but only clears `isGroup` on any other shape.
+- Dragging a frame drags its descendants: `groupDragChanges` adds position changes for them. Only changes with a `dragging` key are followed, so resizing a frame does not move its contents.
+- On drag end, `reassignMembership` puts a dropped non-member into the innermost frame under its centre. Members are never removed by dragging. Frames fit their members (`fitFramesToContents`: padding on the sides and bottom, title strip on top, growing **or shrinking**, parents refit too) whenever a member is moved, resized, removed or deleted. Dropping a new shape into a frame only grows it (`growContainersToFit`), so an empty frame from the library doesn't collapse onto its first shape. A frame resized by hand keeps that size until a member next moves. Dropping a member's centre onto another group that isn't an ancestor of its frame moves it there. **Remove from group** (context menu / properties panel) is the explicit way out.
+- Deleting, duplicating or copying a frame includes its descendants.
+- **Click-through body:** frames get the `grafly-group` class (added in `layerNodesForRender`), which sets `pointer-events: none` on the node wrapper, so a selection box can start inside a frame. The frame is grabbed by `.group-hit` strips (title and a 10px border band, rendered in `ShapeNode.jsx`); their events bubble to React Flow's drag and select handlers. Handles, resize controls and the title textarea re-enable pointer events.
+- **Stacking:** `Canvas.jsx` passes `layerNodesForRender(nodes)` / `layerEdgesForRender(...)` to React Flow, never the raw store arrays. These lift members (and their edges) above their frame. Selection never changes stacking: `elevateNodesOnSelect` / `elevateEdgesOnSelect` are off, so selecting some shapes can't pop them over unselected shapes layered above them. The adjusted `zIndex` values are render-only and never written back to the store.
+- DOT: `subgraph cluster_* { label=… }` imports as frames (non-cluster subgraphs are ignored, as in Graphviz) and frames export as clusters.
+- Mermaid: `subgraph … end` imports as frames (a node belongs to the subgraph where it is first mentioned) and exports back. With frames present, `applyAutoLayout` uses a banded layout so sibling frames never overlap.
 
 ---
 
@@ -153,8 +169,10 @@ Z-index layers used:
 | Middle-click drag | Pan |
 | Shift + left drag | Pan |
 | Scroll wheel | Zoom |
-| Double-click node | Edit label |
+| Double-click node | Edit label (Enter = new line; Esc, Ctrl+Enter or click outside = done; the shape grows to fit) |
 | Double-click edge midpoint dot | Reset waypoint |
+| Ctrl+G / Ctrl+Shift+G | Group / ungroup selection |
+| Drop a shape onto a frame | Adds it to the group (the frame refits to its members as they move; use Remove from group to take one out) |
 
 Implemented via React Flow props: `selectionOnDrag={true}`, `panOnDrag={[1]}` (middle button), `panActivationKeyCode="Shift"`, `selectionKeyCode={null}`.
 
@@ -220,7 +238,7 @@ For **smoothstep** edges: the waypoint is clamped to the axis-aligned bounding b
 
 ### accentColor XSS via dangerouslySetInnerHTML (fixed)
 **Problem:** Cloud shape icon functions embed the color string directly into SVG markup via template literals (e.g. `` `fill="${color}"` ``). `accentColor` flows from the URL codec's color palette into `dangerouslySetInnerHTML`, so a crafted URL with `accentColor = '"><script>...'` could inject arbitrary HTML.
-**Fix:** `decodeDiagram` in `urlCodec.js` applies `sanitizeColor()` to every entry in the palette before any field is set. Only CSS hex colors matching `/^#[0-9A-Fa-f]{3,8}$/` are accepted — everything else is replaced with `#000000`. Since all colors are stored by palette index, a single check at decode time covers all color fields (`fillColor`, `strokeColor`, `textColor`, `accentColor`, `edgeColor`).
+**Fix:** `decodeDiagram` in `urlCodec.js` applies `sanitizeColor()` to every entry in the palette before any field is set. Only hex colors (`#RGB` to `#RRGGBBAA`), `transparent`, and purely numeric `rgb()`/`rgba()` are accepted — everything else is replaced with `#000000`. (Before the rgb/transparent allowance, share links turned transparent textboxes and translucent sequence bands black.) Since all colors are stored by palette index, a single check at decode time covers all color fields (`fillColor`, `strokeColor`, `textColor`, `accentColor`, `edgeColor`).
 
 ### Mermaid sequence import: self-messages rendered as floating stubs
 **Problem:** A self-message (`A->>A`) was drawn as a single straight stub starting on the lifeline and ending 140–280px to the right — the arrowhead floated in mid-air instead of looping back to the lifeline.
@@ -308,6 +326,8 @@ Node fields omitted when at their default value:
 | `opacity` | `1` |
 | `label` | `""` |
 
+Group fields: `isGroup` → `g: 1` and `groupId` → `pg: <shortened id>`, both omitted for ungrouped nodes.
+
 Edge fields omitted when at their default value: `edgeStyle` (solid), `edgeWidth` (2), `animated` (false), `pathType` (smoothstep), `arrowType` (filled), `arrowStart` (false), `arrowEnd` (true), `waypoint` (null), `label` ("").
 
 ---
@@ -321,7 +341,7 @@ npm test          # run once
 npm run test:watch  # watch mode
 ```
 
-### `src/utils/urlCodec.test.js` (36 tests)
+### `src/utils/urlCodec.test.js`
 
 | Group | What is covered |
 |-------|----------------|

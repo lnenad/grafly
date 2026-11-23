@@ -111,6 +111,11 @@ function compressNode(node, palette, nodeMap) {
     c.ac = palette.indexOf(d.accentColor)
   }
 
+  // Grouping: `g` marks a container, `pg` is the (shortened) id of the
+  // container this node belongs to. Both are omitted for ungrouped nodes.
+  if (d.isGroup) c.g = 1
+  if (d.groupId) c.pg = nodeMap[d.groupId] ?? d.groupId
+
   return c
 }
 
@@ -143,6 +148,9 @@ function decompressNode(c, palette) {
     node.data.isCloudShape = true
     node.data.accentColor  = palette[c.ac]
   }
+
+  if (c.g === 1) node.data.isGroup = true
+  if (typeof c.pg === 'string') node.data.groupId = c.pg
 
   return node
 }
@@ -243,9 +251,17 @@ export function encodeDiagram(diagram) {
 // accentColor flows into SVG icon functions via template literals. Only allow
 // CSS hex colors (#RGB / #RRGGBB / #RRGGBBAA) — anything else is replaced with
 // a safe fallback so a crafted URL cannot inject markup into the SVG.
+// Also allows `transparent` and numeric rgb()/rgba() (used by textboxes, invisible
+// sequence anchors and translucent rect bands) — these can't carry markup either.
+const SAFE_COLOR_RE = new RegExp(
+  '^(?:#[0-9A-Fa-f]{3,8}|transparent|' +
+  'rgba?\\(\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*,\\s*\\d{1,3}\\s*(?:,\\s*(?:0|1|0?\\.\\d+|1\\.0+)\\s*)?\\))$',
+  'i',
+)
+
 function sanitizeColor(color) {
   if (typeof color !== 'string') return '#000000'
-  return /^#[0-9A-Fa-f]{3,8}$/.test(color.trim()) ? color.trim() : '#000000'
+  return SAFE_COLOR_RE.test(color.trim()) ? color.trim() : '#000000'
 }
 
 export function decodeDiagram(encoded) {

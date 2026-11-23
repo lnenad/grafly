@@ -58,16 +58,16 @@ const SHAPE_TO_MERMAID = {
   triangle:      (id, lbl) => `${id}[/"${lbl}"\\]`,
 }
 
-function nodeToMermaid(node, safeId) {
+function nodeToMermaid(node, safeId, indent = '    ') {
   const lbl = escapeLbl(node.data.label) || ' '
   const st = node.data.shapeType
   const lines = []
   if (st.startsWith('aws-') || st.startsWith('gcp-')) {
-    lines.push(`    %% cloud:${st}`)
-    lines.push(`    ${SHAPE_TO_MERMAID.rect(safeId, lbl)}`)
+    lines.push(`${indent}%% cloud:${st}`)
+    lines.push(`${indent}${SHAPE_TO_MERMAID.rect(safeId, lbl)}`)
   } else {
     const fn = SHAPE_TO_MERMAID[st] ?? SHAPE_TO_MERMAID.rect
-    lines.push(`    ${fn(safeId, lbl)}`)
+    lines.push(`${indent}${fn(safeId, lbl)}`)
   }
   return lines.join('\n')
 }
@@ -108,7 +108,29 @@ export function exportMermaid({ nodes = [], edges = [] }) {
     usedIds.add(candidate)
   }
 
-  const nodeLines = nodes.map(n => nodeToMermaid(n, idMap[n.id]))
+  // Group frames become `subgraph … end` blocks wrapping their members.
+  const groupIds = new Set(nodes.filter(n => n.data?.isGroup).map(n => n.id))
+  const parentOf = (n) => (groupIds.has(n.data?.groupId) && n.data.groupId !== n.id ? n.data.groupId : null)
+  const nodeLines = []
+  const visited = new Set()
+  const emit = (parentId, indent) => {
+    for (const n of nodes) {
+      if (visited.has(n.id) || parentOf(n) !== parentId) continue
+      visited.add(n.id)
+      if (groupIds.has(n.id)) {
+        const title = escapeLbl(n.data.label) || ' '
+        nodeLines.push(`${indent}subgraph ${idMap[n.id]} ["${title}"]`)
+        emit(n.id, indent + '    ')
+        nodeLines.push(`${indent}end`)
+      } else {
+        nodeLines.push(nodeToMermaid(n, idMap[n.id], indent))
+      }
+    }
+  }
+  emit(null, '    ')
+  // Anything left over sits in a membership cycle — emit it flat.
+  for (const n of nodes) if (!visited.has(n.id) && !groupIds.has(n.id)) nodeLines.push(nodeToMermaid(n, idMap[n.id]))
+
   const edgeLines = edges
     .filter(e => idMap[e.source] && idMap[e.target])
     .map(e => edgeToMermaid(e, idMap[e.source], idMap[e.target]))
@@ -194,6 +216,21 @@ function parseEdge(line) {
     }
   }
   return null
+}
+
+/**
+ * Parse what follows `subgraph`:
+ *   `id ["Title"]` / `id[Title]` → { id, title }
+ *   `Title with spaces`          → id and title are the text (Mermaid rule)
+ *   ``                            → an auto id
+ */
+function parseSubgraphHeader(rest, index) {
+  const text = rest.trim()
+  const m = text.match(/^([\w-]+)\s*\[\s*(.*?)\s*\]$/)
+  if (m) return { id: m[1], title: unescapeLbl(m[2].replace(/^"(.*)"$/, '$1')) }
+  if (!text) return { id: `subgraph${index + 1}`, title: '' }
+  const title = unescapeLbl(text.replace(/^"(.*)"$/, '$1'))
+  return { id: text, title }
 }
 
 function buildNode(parsedId, shapeType, label) {
@@ -525,7 +562,7 @@ function importSequenceDiagram(lines) {
     // band while leaving the bulk of the caption-to-action gap to come from
     // the title row + CAPTION_EXTRA below it.
     const titlePad = 30
-    const bottomPad = 26
+    const bottomPad = Math.min(26, rowGap - titlePad)
     // When the region's last row is a self-message the loop hangs SELF_LOOP_H
     // below the row line, so grow the band's bottom padding to contain it.
     // The extra room after that row (SELF_LOOP_EXTRA) pushes the following
@@ -716,6 +753,15 @@ export function importMermaid(text) {
   const nodeMap = new Map()   // parsedId → node
   const edgeDefs = []
   let pendingCloud = null
+  // Subgraphs → group frames. A node belongs to the subgraph in which it is
+  // first mentioned (by definition or as an edge endpoint).
+  const subgraphs = new Map() // parsedId → { title, parent }
+  const membership = new Map() // node parsedId → subgraph parsedId
+  const sgStack = []
+  const claim = (pid) => {
+    const sg = sgStack[sgStack.length - 1]
+    if (sg && !membership.has(pid) && !subgraphs.has(pid)) membership.set(pid, sg)
+  }
 
   for (const rawLine of bodyLines) {
     // Extract cloud annotation from comment
@@ -728,15 +774,44 @@ export function importMermaid(text) {
     const line = rawLine.replace(/%%.*$/, '').trim()
     if (!line) continue
 
+    const sgMatch = line.match(/^subgraph\b\s*(.*)$/i)
+    if (sgMatch) {
+      const sg = parseSubgraphHeader(sgMatch[1], subgraphs.size)
+      if (!subgraphs.has(sg.id)) {
+        subgraphs.set(sg.id, { title: sg.title, parent: sgStack[sgStack.length - 1] ?? null })
+      }
+      sgStack.push(sg.id)
+      pendingCloud = null
+      continue
+    }
+    if (/^end$/i.test(line)) {
+      sgStack.pop()
+      continue
+    }
+    if (/^direction\s+\w+$/i.test(line)) continue
+
     if (hasArrow(line)) {
       const parsed = parseEdge(line)
-      if (parsed) edgeDefs.push(parsed)
+      if (parsed) {
+        // Endpoints may define their node inline: `api["API"] --> db[("DB")]`
+        for (const end of ['src', 'tgt']) {
+          const def = parseNode(parsed[end], null)
+          if (def && def.parsedId !== parsed[end]) {
+            nodeMap.set(def.parsedId, buildNode(def.parsedId, def.shapeType, def.label))
+            parsed[end] = def.parsedId
+          }
+        }
+        edgeDefs.push(parsed)
+        claim(parsed.src)
+        claim(parsed.tgt)
+      }
       pendingCloud = null
     } else {
       const parsed = parseNode(line, pendingCloud)
-      if (parsed) {
+      if (parsed && !subgraphs.has(parsed.parsedId)) {
         // Last definition wins
         nodeMap.set(parsed.parsedId, buildNode(parsed.parsedId, parsed.shapeType, parsed.label))
+        claim(parsed.parsedId)
       }
       pendingCloud = null
     }
@@ -746,20 +821,43 @@ export function importMermaid(text) {
     throw new Error('No nodes or edges found. Is this a valid Mermaid flowchart?')
   }
 
-  // Create implicit nodes for IDs referenced only in edges
+  // Create implicit nodes for IDs referenced only in edges (an edge may also
+  // point at a subgraph, which is drawn as its frame).
   for (const e of edgeDefs) {
     for (const pid of [e.src, e.tgt]) {
-      if (!nodeMap.has(pid)) {
+      if (!nodeMap.has(pid) && !subgraphs.has(pid)) {
         nodeMap.set(pid, buildNode(pid, 'rect', pid))
       }
     }
   }
 
+  // Frames go first so they sit beneath their members; deeper frames above
+  // shallower ones.
+  const depthOf = (sgId) => {
+    let d = 0
+    for (let p = subgraphs.get(sgId)?.parent; p && d < 100; p = subgraphs.get(p)?.parent) d++
+    return d
+  }
+  const frameMap = new Map()
+  for (const [pid, sg] of subgraphs) {
+    const frame = buildNode(pid, 'group', sg.title)
+    frame.zIndex = depthOf(pid) - 10
+    frameMap.set(pid, frame)
+  }
+  for (const [pid, sg] of subgraphs) {
+    if (sg.parent) frameMap.get(pid).data.groupId = frameMap.get(sg.parent).id
+  }
+  for (const [pid, sgId] of membership) {
+    const node = nodeMap.get(pid)
+    if (node) node.data.groupId = frameMap.get(sgId).id
+  }
+
   // Build parsedId → charty id map
   const idMap = new Map()
+  for (const [pid, node] of frameMap) idMap.set(pid, node.id)
   for (const [pid, node] of nodeMap) idMap.set(pid, node.id)
 
-  const nodes = [...nodeMap.values()].map(n => {
+  const nodes = [...frameMap.values(), ...nodeMap.values()].map(n => {
     const { _parsedId, ...rest } = n
     return rest
   })

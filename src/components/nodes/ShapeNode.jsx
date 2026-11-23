@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useRef, useEffect } from 'react'
+import { memo, useState, useCallback, useRef, useEffect, useLayoutEffect } from 'react'
 import { Handle, Position, NodeResizer, useReactFlow } from '@xyflow/react'
 import useDiagramStore from '../../store/diagramStore'
 import {
@@ -9,6 +9,12 @@ import {
   STROKE_DASH_DASHED,
   STROKE_DASH_DOTTED,
 } from '../../utils/styleConstants'
+import { GROUP_TITLE_HEIGHT } from '../../utils/groups'
+
+// Width of the grabbable band along a frame's sides and bottom.
+const GROUP_BORDER_HIT = 10
+// Height of one label line under a cloud (AWS/GCP) icon.
+const CLOUD_LABEL_HEIGHT = 20
 import { AWS_ICONS } from '../../data/awsShapes'
 import { GCP_ICONS } from '../../data/gcpShapes'
 
@@ -157,6 +163,7 @@ function ShapeRenderer({ shapeType, w, h, fill, stroke, sw, dash, selected, acce
     case 'pill': return <PillShape {...props} />
     case 'callout': return <CalloutShape {...props} />
     case 'textbox': return <TextboxShape {...props} />
+    case 'group': return <RectShape {...props} rx={10} />
     default: return <RectShape {...props} />
   }
 }
@@ -169,9 +176,11 @@ const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height })
   const [editing, setEditing] = useState(false)
   const [editText, setEditText] = useState(data.label || '')
   const inputRef = useRef(null)
+  const labelRef = useRef(null)
   const updateNodeData = useDiagramStore((s) => s.updateNodeData)
 
   const isCloud = data.shapeType?.startsWith('aws-') || data.shapeType?.startsWith('gcp-')
+  const isGroup = data.isGroup === true
 
   useEffect(() => {
     if (editing && inputRef.current) {
@@ -186,18 +195,50 @@ const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height })
     setEditing(true)
   }, [data.label])
 
-  const commitEdit = useCallback(() => {
-    updateNodeData(id, { label: editText })
-    setEditing(false)
-  }, [id, editText, updateNodeData])
+  // Grow the editor with its content so every line stays visible while typing.
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (!editing || !el) return
+    el.style.height = '0px'
+    el.style.height = `${el.scrollHeight}px`
+  }, [editing, editText, w])
 
+  const commitEdit = useCallback(() => {
+    // If the text needs more room than the shape has, grow the shape (keeping
+    // its top edge) so the whole label fits. Group titles size themselves.
+    let nodePatch
+    const el = inputRef.current
+    const area = labelRef.current
+    if (el && isGroup) {
+      // A taller title must not cover the shapes inside: extend the frame
+      // upward so the members stay where they are.
+      const titleH = Math.max(GROUP_TITLE_HEIGHT, el.scrollHeight + 12) // + strip padding
+      const { nodes } = useDiagramStore.getState()
+      const self = nodes.find((n) => n.id === id)
+      const memberTops = nodes.filter((n) => n.data?.groupId === id).map((n) => n.position.y)
+      if (self && memberTops.length) {
+        const deficit = self.position.y + titleH + 8 - Math.min(...memberTops)
+        if (deficit > 0.5) {
+          const d = Math.ceil(deficit)
+          nodePatch = { position: { x: self.position.x, y: self.position.y - d }, height: h + d }
+        }
+      }
+    } else if (el && area) {
+      const cs = getComputedStyle(area)
+      const available = area.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+      const overflow = el.scrollHeight - (isCloud ? CLOUD_LABEL_HEIGHT : available)
+      if (overflow > 0.5) nodePatch = { height: Math.ceil(h + overflow) }
+    }
+    updateNodeData(id, { label: editText }, nodePatch)
+    setEditing(false)
+  }, [id, editText, updateNodeData, isGroup, isCloud, h])
+
+  // Enter adds a new line (it's a text box). Finish with a click outside,
+  // Escape, or Ctrl/Cmd+Enter — all of which keep what was typed.
   const handleKeyDown = useCallback((e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if ((e.key === 'Enter' && (e.ctrlKey || e.metaKey)) || e.key === 'Escape') {
       e.preventDefault()
       commitEdit()
-    }
-    if (e.key === 'Escape') {
-      setEditing(false)
     }
   }, [commitEdit])
 
@@ -213,9 +254,20 @@ const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height })
     lineHeight: 1.35,
   }
 
+  const textAlign = data.textAlign || DEFAULT_TEXT_ALIGN
   const labelAreaStyle = isCloud
-    ? { position: 'absolute', bottom: 7, left: 0, right: 0, height: 20, display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '0 4px' }
-    : { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '6px 10px' }
+    // Grows upward from the bottom for multi-line labels.
+    ? { position: 'absolute', bottom: 7, left: 0, right: 0, height: 'auto', minHeight: CLOUD_LABEL_HEIGHT, display: 'flex', justifyContent: 'center', alignItems: 'center', padding: '0 4px' }
+    : isGroup
+      // Containers carry their title in a strip along the top edge so the
+      // label never sits on top of the shapes they hold. The strip grows
+      // downward for multi-line titles and is also where the frame is grabbed.
+      ? {
+          position: 'absolute', top: 0, left: 0, right: 0, height: 'auto', minHeight: GROUP_TITLE_HEIGHT,
+          display: 'flex', alignItems: 'center', padding: '6px 12px',
+          justifyContent: textAlign === 'left' ? 'flex-start' : textAlign === 'right' ? 'flex-end' : 'center',
+        }
+      : { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '6px 10px' }
 
   return (
     <div
@@ -264,8 +316,19 @@ const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height })
         />
       </svg>
 
+      {/* Containers: the empty body lets clicks through to the canvas (so a
+          selection box can start inside a frame); these strips along the
+          title and the border are where the frame is grabbed. */}
+      {isGroup && (
+        <>
+          <div className="group-hit" style={{ bottom: 0, left: 0, right: 0, height: GROUP_BORDER_HIT }} />
+          <div className="group-hit" style={{ top: 0, bottom: 0, left: 0, width: GROUP_BORDER_HIT }} />
+          <div className="group-hit" style={{ top: 0, bottom: 0, right: 0, width: GROUP_BORDER_HIT }} />
+        </>
+      )}
+
       {/* Label */}
-      <div style={labelAreaStyle} className="shape-label">
+      <div ref={labelRef} style={labelAreaStyle} className={isGroup ? 'shape-label group-hit' : 'shape-label'}>
         {editing ? (
           <textarea
             ref={inputRef}
@@ -273,7 +336,7 @@ const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height })
             onChange={(e) => setEditText(e.target.value)}
             onBlur={commitEdit}
             onKeyDown={handleKeyDown}
-            rows={2}
+            rows={1}
             style={{
               ...labelStyle,
               background: 'transparent',
@@ -281,13 +344,17 @@ const ShapeNode = memo(function ShapeNode({ id, data, selected, width, height })
               outline: 'none',
               resize: 'none',
               width: '100%',
-              textAlign: 'center',
+              flexShrink: 0,
+              padding: 0,
+              overflow: 'hidden',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
               pointerEvents: 'all',
               cursor: 'text',
             }}
           />
         ) : (
-          <span style={labelStyle}>{data.label}</span>
+          <span style={{ ...labelStyle, maxWidth: '100%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{data.label}</span>
         )}
       </div>
     </div>

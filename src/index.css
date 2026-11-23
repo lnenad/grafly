@@ -129,6 +129,25 @@
   line-height: 1.3;
 }
 
+/* Group frames: the empty body is click-through so a selection box can be
+   dragged inside a frame. The frame is grabbed by its title strip and border
+   (.group-hit); events from those bubble up to React Flow's node handlers.
+   Resize and connection handles stay interactive. */
+.react-flow__node.grafly-group {
+  pointer-events: none !important;
+}
+.react-flow__node.grafly-group .group-hit {
+  position: absolute;
+  pointer-events: all;
+  cursor: move;
+}
+.react-flow__node.grafly-group .react-flow__handle,
+.react-flow__node.grafly-group .react-flow__resize-control,
+.react-flow__node.grafly-group textarea {
+  pointer-events: all;
+  z-index: 2;
+}
+
 .shape-label input,
 .shape-label textarea {
   background: transparent;

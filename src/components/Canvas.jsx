@@ -13,6 +13,7 @@ import ShapeNode from './nodes/ShapeNode'
 import CustomEdge from './edges/CustomEdge'
 import useDiagramStore from '../store/diagramStore'
 import { COLOR_PRIMARY } from '../utils/styleConstants'
+import { layerNodesForRender, layerEdgesForRender } from '../utils/groups'
 
 const isTouchDevice = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 
@@ -45,6 +46,11 @@ function CanvasInner({ onContextMenu }) {
   } = useDiagramStore()
 
   const reactFlowInstance = useReactFlow()
+
+  // Keep every group frame beneath its own contents (and its connectors),
+  // even while the frame is selected.
+  const renderNodes = useMemo(() => layerNodesForRender(nodes), [nodes])
+  const renderEdges = useMemo(() => layerEdgesForRender(edges, renderNodes), [edges, renderNodes])
 
   // Fit all nodes into view when triggered (e.g. after loading a shared diagram)
   useEffect(() => {
@@ -110,8 +116,8 @@ function CanvasInner({ onContextMenu }) {
       style={{ outline: 'none' }}
     >
       <ReactFlow
-        nodes={nodes}
-        edges={edges}
+        nodes={renderNodes}
+        edges={renderEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
@@ -137,8 +143,11 @@ function CanvasInner({ onContextMenu }) {
         elementsSelectable
         connectionMode={ConnectionMode.Loose}
         connectOnClick={false}
-        elevateEdgesOnSelect
-        elevateNodesOnSelect
+        // Selecting must never change the stacking order (React Flow would
+        // otherwise lift selected nodes/edges 1000 layers up, so e.g. selecting
+        // a bottom shape put it over unselected shapes stacked above it).
+        elevateEdgesOnSelect={false}
+        elevateNodesOnSelect={false}
         onNodeContextMenu={(e, node) => {
           e.preventDefault()
           if (!selectedNodes.some((n) => n.id === node.id)) selectNode(node.id)
@@ -150,6 +159,10 @@ function CanvasInner({ onContextMenu }) {
           onContextMenu(e.clientX, e.clientY)
         }}
         onPaneContextMenu={(e) => { e.preventDefault(); onContextMenu(e.clientX, e.clientY) }}
+        // With several nodes selected, React Flow covers them with its own
+        // selection box; right-clicks inside it arrive here, not on a node.
+        // The selection is already current, so just open the menu.
+        onSelectionContextMenu={(e) => { e.preventDefault(); onContextMenu(e.clientX, e.clientY) }}
       >
         {showGrid && (
           <Background variant={BackgroundVariant.Dots} gap={gridSize} size={1.5} color={isDark ? '#374151' : '#D1D5DB'} />

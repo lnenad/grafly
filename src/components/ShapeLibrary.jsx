@@ -63,6 +63,15 @@ function BasicShapePreview({ shapeType, fill, stroke, sw = 1.5 }) {
         </g>
       )
     }
+    case 'group':
+      return (
+        <g>
+          <rect x={sw/2} y={sw/2} width={w-sw} height={h-sw} rx={4} fill={fill} stroke={stroke} strokeWidth={sw} strokeDasharray="3 2" />
+          <rect x={5} y={5} width={14} height={3} rx={1.5} fill={stroke} />
+          <rect x={8} y={12} width={12} height={9} rx={2} fill="none" stroke={stroke} strokeWidth={1} />
+          <rect x={24} y={12} width={12} height={9} rx={2} fill="none" stroke={stroke} strokeWidth={1} />
+        </g>
+      )
     case 'textbox':
       return (
         <text x={w/2} y={h/2+5} textAnchor="middle" fill={fill === 'transparent' ? '#6B7280' : fill} fontSize="12" fontFamily="sans-serif">

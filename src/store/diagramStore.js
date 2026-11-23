@@ -8,6 +8,21 @@ import {
   getActiveDiagram,
   getAllDiagrams,
 } from '../utils/storage'
+import {
+  isGroupNode,
+  findContainerAt,
+  expandWithDescendants,
+  groupNodes,
+  ungroupNodes,
+  removeFromGroup,
+  groupDragChanges,
+  reassignMembership,
+  growContainersToFit,
+  fitFramesToContents,
+  framesOf,
+  cloneNodes,
+  dropDanglingGroupIds,
+} from '../utils/groups'
 
 const MAX_HISTORY = 50
 let saveTimer = null
@@ -64,14 +79,24 @@ const useDiagramStore = create((set, get) => ({
 
   // ── React Flow callbacks ──
   onNodesChange: (changes) => {
+    // Dropped = nodes the user dragged (not the contents dragged along with a frame).
+    const dropped = new Set(
+      changes.filter((c) => c.type === 'position' && c.dragging === false).map((c) => c.id)
+    )
     set((state) => {
-      const nodes = applyNodeChanges(changes, state.nodes)
+      // Dragging a group frame drags everything inside it.
+      const all = [...changes, ...groupDragChanges(changes, state.nodes)]
+      let nodes = applyNodeChanges(all, state.nodes)
+      // Dropping a shape onto a frame adds it to the group; frames refit to
+      // their members (growing or shrinking) when members move.
+      if (dropped.size) nodes = reassignMembership(nodes, dropped)
+      // A member resized by hand: refit its frame too.
+      const resized = new Set(changes.filter((c) => c.type === 'dimensions' && c.resizing === false).map((c) => c.id))
+      if (resized.size) nodes = fitFramesToContents(nodes, framesOf(nodes, resized))
       return { nodes }
     })
-    const ended = changes.some(
-      (c) => (c.type === 'position' && c.dragging === false) ||
-             (c.type === 'dimensions' && c.resizing === false)
-    )
+    const ended = dropped.size > 0 ||
+      changes.some((c) => c.type === 'dimensions' && c.resizing === false)
     if (ended) get()._pushHistory()
     const { id, nodes, edges, name, viewport } = get()
     debouncedSave(id, { name, nodes, edges, viewport })
@@ -117,28 +142,47 @@ const useDiagramStore = create((set, get) => ({
 
   // ── Node operations ──
   addNode: (node) => {
-    set((state) => ({ nodes: [...state.nodes, node] }))
+    set((state) => {
+      let added = node
+      // New frames go beneath existing shapes so they never cover them.
+      if (isGroupNode(added) && added.zIndex == null) added = { ...added, zIndex: -1 }
+      // A shape dropped onto a frame joins that group.
+      const container = findContainerAt(state.nodes, added)
+      if (!container) return { nodes: [...state.nodes, added] }
+      added = { ...added, data: { ...added.data, groupId: container.id } }
+      return { nodes: growContainersToFit([...state.nodes, added], [added.id]) }
+    })
     get()._pushHistory()
     const { id, nodes, edges, name, viewport } = get()
     debouncedSave(id, { name, nodes, edges, viewport })
   },
 
-  updateNodeData: (nodeId, newData) => {
-    set((state) => ({
-      nodes: state.nodes.map((n) =>
-        n.id === nodeId ? { ...n, data: { ...n.data, ...newData } } : n
-      ),
-    }))
+  // nodePatch: optional top-level fields (e.g. { height }) changed in the same
+  // undo step — used when a label edit grows the shape to fit its text.
+  updateNodeData: (nodeId, newData, nodePatch) => {
+    set((state) => {
+      const nodes = state.nodes.map((n) =>
+        n.id === nodeId ? { ...n, ...nodePatch, data: { ...n.data, ...newData } } : n
+      )
+      // A shape that grew may now stick out of its group frame.
+      return { nodes: nodePatch ? fitFramesToContents(nodes, framesOf(nodes, new Set([nodeId]))) : nodes }
+    })
     get()._pushHistory()
     const { id, nodes, edges, name, viewport } = get()
     debouncedSave(id, { name, nodes, edges, viewport })
   },
 
   deleteSelected: () => {
-    set((state) => ({
-      nodes: state.nodes.filter((n) => !n.selected),
-      edges: state.edges.filter((e) => !e.selected),
-    }))
+    set((state) => {
+      // Deleting a frame deletes what's inside it (Ungroup keeps the contents).
+      const removed = expandWithDescendants(state.nodes, state.nodes.filter((n) => n.selected).map((n) => n.id))
+      // Frames that lost members shrink to what's left.
+      const affected = framesOf(state.nodes, removed)
+      return {
+        nodes: fitFramesToContents(state.nodes.filter((n) => !removed.has(n.id)), affected),
+        edges: state.edges.filter((e) => !e.selected && !removed.has(e.source) && !removed.has(e.target)),
+      }
+    })
     get()._pushHistory()
     const { id, nodes, edges, name, viewport } = get()
     debouncedSave(id, { name, nodes, edges, viewport })
@@ -146,13 +190,8 @@ const useDiagramStore = create((set, get) => ({
 
   duplicateSelected: () => {
     set((state) => {
-      const selected = state.nodes.filter((n) => n.selected)
-      const newNodes = selected.map((n) => ({
-        ...n,
-        id: `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        position: { x: n.position.x + 20, y: n.position.y + 20 },
-        selected: false,
-      }))
+      const ids = expandWithDescendants(state.nodes, state.nodes.filter((n) => n.selected).map((n) => n.id))
+      const newNodes = cloneNodes(state.nodes.filter((n) => ids.has(n.id)), {}).map((n) => ({ ...n, selected: false }))
       return { nodes: [...state.nodes, ...newNodes] }
     })
     get()._pushHistory()
@@ -303,8 +342,9 @@ const useDiagramStore = create((set, get) => ({
 
   // ── Copy / Paste ──
   copySelected: () => {
-    const { selectedNodes, selectedEdges, nodes, edges } = get()
-    const selectedNodeIds = new Set(selectedNodes.map((n) => n.id))
+    const { selectedNodes, nodes, edges } = get()
+    // Copying a frame copies its contents too.
+    const selectedNodeIds = expandWithDescendants(nodes, selectedNodes.map((n) => n.id))
     const copiedNodes = nodes.filter((n) => selectedNodeIds.has(n.id))
     const copiedEdges = edges.filter(
       (e) => selectedNodeIds.has(e.source) && selectedNodeIds.has(e.target)
@@ -317,11 +357,7 @@ const useDiagramStore = create((set, get) => ({
     if (!clipboard?.nodes?.length) return
     const idMap = {}
     const ts = Date.now()
-    const newNodes = clipboard.nodes.map((n) => {
-      const newId = `n_${ts}_${Math.random().toString(36).slice(2, 6)}`
-      idMap[n.id] = newId
-      return { ...n, id: newId, position: { x: n.position.x + 20, y: n.position.y + 20 }, selected: true }
-    })
+    const newNodes = cloneNodes(clipboard.nodes, idMap).map((n) => ({ ...n, selected: true }))
     const newEdges = clipboard.edges.map((e) => ({
       ...e,
       id: `e_${ts}_${Math.random().toString(36).slice(2, 6)}`,
@@ -330,8 +366,54 @@ const useDiagramStore = create((set, get) => ({
       selected: true,
     }))
     set((state) => ({
-      nodes: [...state.nodes.map((n) => ({ ...n, selected: false })), ...newNodes],
+      nodes: dropDanglingGroupIds([...state.nodes.map((n) => ({ ...n, selected: false })), ...newNodes]),
       edges: [...state.edges.map((e) => ({ ...e, selected: false })), ...newEdges],
+    }))
+    get()._pushHistory()
+    const { id, nodes, edges, name, viewport } = get()
+    debouncedSave(id, { name, nodes, edges, viewport })
+  },
+
+  // ── Grouping (see src/utils/groups.js) ──
+  groupSelected: () => {
+    const { nodes: currentNodes, selectedNodes } = get()
+    const result = groupNodes(currentNodes, new Set(selectedNodes.map((n) => n.id)))
+    if (!result) return
+    set((state) => ({
+      nodes: result.nodes,
+      edges: state.edges.map((e) => (e.selected ? { ...e, selected: false } : e)),
+      selectedNodes: result.nodes.filter((n) => n.selected),
+      selectedEdges: [],
+    }))
+    get()._pushHistory()
+    const { id, nodes, edges, name, viewport } = get()
+    debouncedSave(id, { name, nodes, edges, viewport })
+  },
+
+  ungroupSelected: () => {
+    const { nodes: currentNodes, edges: currentEdges, selectedNodes } = get()
+    const ids = new Set(selectedNodes.map((n) => n.id))
+    const result = ungroupNodes(currentNodes, currentEdges, ids)
+    if (!result) return
+    set({
+      nodes: result.nodes,
+      edges: result.edges,
+      selectedNodes: result.nodes.filter((n) => n.selected),
+      selectedEdges: [],
+    })
+    get()._pushHistory()
+    const { id, nodes, edges, name, viewport } = get()
+    debouncedSave(id, { name, nodes, edges, viewport })
+  },
+
+  // Dragging never takes a shape out of its group, so this is the way out.
+  removeSelectedFromGroup: () => {
+    const { selectedNodes } = get()
+    const ids = new Set(selectedNodes.filter((n) => n.data?.groupId).map((n) => n.id))
+    if (!ids.size) return
+    set((state) => ({
+      // The frame it left shrinks to the members that remain.
+      nodes: fitFramesToContents(removeFromGroup(state.nodes, ids), framesOf(state.nodes, ids)),
     }))
     get()._pushHistory()
     const { id, nodes, edges, name, viewport } = get()

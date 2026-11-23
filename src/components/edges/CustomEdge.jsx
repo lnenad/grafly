@@ -1,4 +1,4 @@
-import { memo, useState, useRef } from 'react'
+import { memo, useState, useRef, useLayoutEffect } from 'react'
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -40,6 +40,16 @@ const CustomEdge = memo(function CustomEdge({
   const updateEdgeData            = useDiagramStore((s) => s.updateEdgeData)
   const pushHistory               = useDiagramStore((s) => s.pushHistory)
   const { screenToFlowPosition }  = useReactFlow()
+  const labelInputRef             = useRef(null)
+
+  // Grow the label editor with its content (including lines that wrap at
+  // maxWidth) so every line stays visible while typing.
+  useLayoutEffect(() => {
+    const el = labelInputRef.current
+    if (!editing || !el) return
+    el.style.height = '0px'
+    el.style.height = `${el.scrollHeight + 2}px` // + top/bottom border
+  }, [editing, labelText])
 
   const color       = data.edgeColor || COLOR_EDGE_DEFAULT
   const strokeWidth = data.edgeWidth || 2
@@ -185,20 +195,35 @@ const CustomEdge = memo(function CustomEdge({
               position:  'absolute',
               transform: `translate(-50%,-50%) translate(${labelX}px,${labelY + (data.labelOffsetY || 0)}px)`,
               pointerEvents: 'all',
+              // Above the edge's own line so double-click reaches the label.
               zIndex: 10,
             }}
             onDoubleClick={(e) => { e.stopPropagation(); setLabelText(data.label || ''); setEditing(true) }}
           >
             {editing ? (
-              <input
+              <textarea
                 autoFocus
+                ref={labelInputRef}
                 value={labelText}
+                rows={1}
                 onChange={(e) => setLabelText(e.target.value)}
                 onBlur={commitLabel}
-                onKeyDown={(e) => { if (e.key === 'Enter') commitLabel(); if (e.key === 'Escape') setEditing(false) }}
+                onKeyDown={(e) => {
+                  // Enter adds a new line (same as shape labels); Escape or
+                  // Ctrl/Cmd+Enter finishes, keeping the text, as does clicking outside.
+                  if ((e.key === 'Enter' && (e.ctrlKey || e.metaKey)) || e.key === 'Escape') {
+                    e.preventDefault()
+                    commitLabel()
+                  }
+                }}
                 style={{
-                  background: 'white', border: '1px solid #7B61FF', borderRadius: 4,
-                  padding: '2px 6px', fontSize: 12, outline: 'none', minWidth: 60, textAlign: 'center',
+                  display: 'block',
+                  background: 'white', border: `1px solid ${COLOR_PRIMARY}`, borderRadius: 4,
+                  padding: '2px 6px', fontSize: labelFontSize, lineHeight: 1.35, outline: 'none',
+                  fontFamily: 'inherit', resize: 'none', overflow: 'hidden', textAlign: 'center',
+                  whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+                  minWidth: 60, maxWidth: labelMaxWidth,
+                  width: `${Math.max(6, ...labelText.split('\n').map((l) => l.length)) + 2}ch`,
                 }}
               />
             ) : (
@@ -206,7 +231,7 @@ const CustomEdge = memo(function CustomEdge({
                 background: 'white', border: `1px solid ${selected ? COLOR_PRIMARY : COLOR_BORDER_DEFAULT}`,
                 borderRadius: 4, padding: '2px 8px', fontSize: labelFontSize, color: '#374151',
                 cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,0.08)', userSelect: 'none',
-                maxWidth: labelMaxWidth, whiteSpace: 'normal', wordBreak: 'break-word', textAlign: 'center',
+                maxWidth: labelMaxWidth, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', textAlign: 'center',
               }}>
                 {data.label}
               </div>

@@ -570,7 +570,7 @@ describe('importMermaid (sequence diagrams)', () => {
     const group = nodes.find((n) => n.data.label === 'loop: each item')
     const groupRowY = group.position.y + 12 // label sits at rowY - 12
     const captionStride = msgRowY(nodes, edges, 'inside') - groupRowY
-    expect(plainStride).toBe(90)
+    expect(plainStride).toBe(50) // rowGap
     expect(captionStride).toBe(plainStride + 30)
   })
 
@@ -587,7 +587,7 @@ describe('importMermaid (sequence diagrams)', () => {
     const note = nodes.find((n) => n.data.shapeType === 'callout')
     const noteRowY = note.position.y + 26 // callout sits at rowY - 26
     const captionStride = msgRowY(nodes, edges, 'after note') - noteRowY
-    expect(plainStride).toBe(90)
+    expect(plainStride).toBe(50) // rowGap
     expect(captionStride).toBe(plainStride + 30)
   })
 
@@ -606,7 +606,7 @@ describe('importMermaid (sequence diagrams)', () => {
     const title = nodes.find((n) => n.zIndex === 1)
     const titleRowY = title.position.y + title.height / 2 // centered on its row
     const captionStride = msgRowY(nodes, edges, 'inside') - titleRowY
-    expect(plainStride).toBe(90)
+    expect(plainStride).toBe(50) // rowGap
     expect(captionStride).toBe(plainStride + 30)
   })
 

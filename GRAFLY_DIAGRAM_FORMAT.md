@@ -115,6 +115,24 @@ Cloud shapes typically use:
 - `fontSize: 12`
 - `width: 90`, `height: 90`
 
+### Groups
+
+A **group** is a labeled frame that holds other shapes (like a Mermaid
+subgraph or a draw.io container). Moving the frame moves everything in it.
+
+| Field      | Type    | Where | Description |
+|------------|---------|-------|-------------|
+| `isGroup`  | boolean | `data` of the frame  | `true` marks the node as a container. Use `shapeType: "group"` |
+| `groupId`  | string  | `data` of a member   | `id` of the frame this node belongs to. Frames can belong to other frames (nesting) |
+
+Rules for groups:
+- Positions stay **absolute** (canvas coordinates), not relative to the frame.
+- Size the frame so every member fits inside it, with ~24px padding on the
+  sides and bottom and ~56px at the top (the title is drawn in the top 32px).
+- Give frames a lower `zIndex` than their members (e.g. `-10` for a top-level
+  frame, `-9` for a frame nested inside it).
+- The frame's `label` is its title, drawn top-left by default (`textAlign: "left"`).
+
 ---
 
 ## Edge schema
@@ -187,6 +205,7 @@ Each edge connects two nodes.
 | `pill`          | Pill          | 160 × 60     | Start / End (terminator) |
 | `callout`       | Callout       | 160 × 100    | Annotation, note, comment |
 | `textbox`       | Text          | 160 × 60     | Free text label (no border) |
+| `group`         | Group         | 320 × 220    | Labeled frame holding other shapes — set `isGroup: true` (see **Groups**). Defaults: `fillColor: "transparent"`, `strokeColor: "#94A3B8"`, `strokeStyle: "dashed"`, `textColor: "#475569"`, `fontWeight: "700"`, `textAlign: "left"` |
 
 ### AWS shapes
 
@@ -1050,6 +1069,8 @@ When generating a Grafly diagram JSON, follow these rules:
 
 11. **Use `"textbox"` shape** for section labels or headings (set `fillColor: "transparent"`, `strokeColor: "transparent"`, larger `fontSize`, `fontWeight: "700"`).
 
-12. **Keep labels concise.** Two to four words per shape work best visually.
+12. **Use `"group"` frames for regions** — a VPC, a subnet, a team, a phase. Put `isGroup: true` on the frame and `groupId: "<frame id>"` on each shape inside it, and keep the frame's `zIndex` below its members.
 
-13. **Output only valid JSON.** The diagram is loaded directly — no extra keys, no JavaScript, no comments inside the JSON.
+13. **Keep labels concise.** Two to four words per shape work best visually.
+
+14. **Output only valid JSON.** The diagram is loaded directly — no extra keys, no JavaScript, no comments inside the JSON.

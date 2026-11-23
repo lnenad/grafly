@@ -535,3 +535,58 @@ describe('encodeDiagram / decodeDiagram', () => {
   })
 
 })
+
+// ─── Groups ───────────────────────────────────────────────────────────────────
+
+describe('groups', () => {
+  it('round-trips group frames and nested membership', () => {
+    const outer = makeNode('n_outer', { shapeType: 'group', isGroup: true, label: 'VPC' })
+    const inner = makeNode('n_inner', { shapeType: 'group', isGroup: true, label: 'Subnet', groupId: 'n_outer' })
+    const leaf  = makeNode('n_leaf',  { groupId: 'n_inner' })
+    const free  = makeNode('n_free')
+    const decoded = decodeDiagram(encodeDiagram({ id: 'g', name: 'G', nodes: [outer, inner, leaf, free], edges: [] }))
+    const [o, i, l, f] = decoded.nodes
+    expect(o.data.isGroup).toBe(true)
+    expect(o.data.groupId).toBeUndefined()
+    expect(i.data.isGroup).toBe(true)
+    expect(i.data.groupId).toBe(o.id)
+    expect(l.data.groupId).toBe(i.id)
+    expect(l.data.isGroup).toBeUndefined()
+    expect(f.data.groupId).toBeUndefined()
+  })
+
+  it('omits group keys for ungrouped nodes', () => {
+    const json = LZString.decompressFromEncodedURIComponent(
+      encodeDiagram({ id: 'g', name: 'G', nodes: [makeNode('a')], edges: [] }),
+    )
+    const c = JSON.parse(json)
+    expect(c.n[0].g).toBeUndefined()
+    expect(c.n[0].pg).toBeUndefined()
+  })
+})
+
+// ─── Color sanitizing ─────────────────────────────────────────────────────────
+
+describe('color sanitizing', () => {
+  it('keeps transparent and rgb()/rgba() colors', () => {
+    const n = makeNode('a', { fillColor: 'rgba(200, 220, 255, 0.55)', strokeColor: 'transparent', textColor: 'rgb(1,2,3)' })
+    const d = decodeDiagram(encodeDiagram({ id: 'c', name: 'C', nodes: [n], edges: [] })).nodes[0].data
+    expect(d.fillColor).toBe('rgba(200, 220, 255, 0.55)')
+    expect(d.strokeColor).toBe('transparent')
+    expect(d.textColor).toBe('rgb(1,2,3)')
+  })
+
+  it('replaces anything that could inject markup', () => {
+    const payload = {
+      v: 1, id: 'x', nm: 'x', vp: [0, 0, 1],
+      cp: ['"><script>alert(1)</script>', 'rgba(1,2,3,0.5)"><b>', 'red;background:url(x)', '#12345'],
+      n: [{ i: 'n0', x: 0, y: 0, w: 90, h: 90, s: 'aws-ec2', f: 0, k: 1, tc: 2, c: 1, ac: 0 }],
+      e: [],
+    }
+    const d = decodeDiagram(LZString.compressToEncodedURIComponent(JSON.stringify(payload))).nodes[0].data
+    expect(d.accentColor).toBe('#000000')
+    expect(d.fillColor).toBe('#000000')
+    expect(d.strokeColor).toBe('#000000')
+    expect(d.textColor).toBe('#000000')
+  })
+})

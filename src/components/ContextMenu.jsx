@@ -47,8 +47,13 @@ export default function ContextMenu({ x, y, onClose }) {
   const bringForward     = useDiagramStore((s) => s.bringForward)
   const sendBackward     = useDiagramStore((s) => s.sendBackward)
   const alignNodes       = useDiagramStore((s) => s.alignNodes)
+  const groupSelected    = useDiagramStore((s) => s.groupSelected)
+  const ungroupSelected  = useDiagramStore((s) => s.ungroupSelected)
 
   const hasNodes     = selectedNodes.length > 0
+  const hasGroup     = selectedNodes.some((n) => n.data?.isGroup)
+  const hasMember    = selectedNodes.some((n) => n.data?.groupId)
+  const removeSelectedFromGroup = useDiagramStore((s) => s.removeSelectedFromGroup)
   const hasSelection = hasNodes || selectedEdges.length > 0
   const multiNode    = selectedNodes.length > 1
   const hasClipboard = !!clipboard?.nodes?.length
@@ -70,7 +75,7 @@ export default function ContextMenu({ x, y, onClose }) {
   const act = (fn) => () => { fn(); onClose() }
 
   // Flip menu if it would overflow the viewport
-  const menuW = 188, menuH = 340
+  const menuW = 188, menuH = 400
   const left = x + menuW > window.innerWidth  ? x - menuW : x
   const top  = y + menuH > window.innerHeight ? y - menuH : y
 
@@ -91,6 +96,24 @@ export default function ContextMenu({ x, y, onClose }) {
       {hasSelection && <MenuItem onClick={act(copySelected)}>Copy</MenuItem>}
       {hasClipboard  && <MenuItem onClick={act(paste)}>Paste</MenuItem>}
       {hasNodes      && <MenuItem onClick={act(duplicateSelected)}>Duplicate</MenuItem>}
+
+      {/* Grouping */}
+      {hasNodes && (
+        <>
+          <MenuDivider />
+          <MenuItem onClick={act(groupSelected)}>
+            <span className="flex-1">Group</span>
+            <span className="text-[10px] text-gray-400">Ctrl+G</span>
+          </MenuItem>
+          {hasGroup && (
+            <MenuItem onClick={act(ungroupSelected)}>
+              <span className="flex-1">Ungroup</span>
+              <span className="text-[10px] text-gray-400">Ctrl+Shift+G</span>
+            </MenuItem>
+          )}
+          {hasMember && <MenuItem onClick={act(removeSelectedFromGroup)}>Remove from group</MenuItem>}
+        </>
+      )}
 
       {/* Delete */}
       {hasSelection && (

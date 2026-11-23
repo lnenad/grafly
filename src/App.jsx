@@ -78,6 +78,12 @@ function App() {
       } else if (meta && e.key === 'v') {
         e.preventDefault()
         paste()
+      } else if (meta && e.key.toLowerCase() === 'g') {
+        // Ctrl+G groups the selection, Ctrl+Shift+G ungroups it
+        e.preventDefault()
+        const s = useDiagramStore.getState()
+        if (e.shiftKey) s.ungroupSelected()
+        else s.groupSelected()
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         deleteSelected()
       }
